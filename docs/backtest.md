@@ -1,0 +1,24 @@
+# Backtesting methodology
+
+The single-symbol simulator takes time-ordered OHLCV candles and a strategy configuration. There are no connections to a brokerage. All positions, benefits and losses are simulated. The backtest can use synthetic input or an authorized historical replay. Synthetic outcomes are never evidence of real financial performance.
+
+## Timing and fills
+
+- Indicators and confirmed pattern events are calculated through each candle close. An eligible event first becomes executable at the next candle open. Historical data before a chosen date may warm up the detector; it cannot open an in-window position.
+- A strategy filters eligible confirmations by direction, pattern type and minimum score, then ranks simultaneous confirmations by score, type and direction. Its position size is a fraction of then-available equity, capped at 100% including the entry fee. Long is the default; short or both directions are supported. Only one position may be open at once, with no immediate reversal.
+- Percentage stops and targets are based on the simulated entry fill. After an overnight gap beyond a stop, the open is the raw exit price. After a favorable gap through a target the simulator uses only the target price. If a candle hits both stop and target and their order is unknown, the adverse stop takes precedence. No price improvement is assumed. Indicators do not use the execution bar to pick the side.
+- Optional opposite confirmations and maximum holding age exit at the next eligible open; an already-gapped stop or target takes priority. Remaining exposure exits at the last close.
+- Entry and exit use adverse slippage in basis points on both legs and a proportional transaction fee on each notional. The benchmark independently buys at the first open, marks to close and uses the same buy/sell friction. Equity during a hold reflects immediate hypothetical liquidation after friction.
+- The chronological train/test split applies the supplied strategy to two separate, initially flat windows. It does not optimize on training data or claim statistical significance. This permits relative evaluation of a configuration chosen without looking at the test window; manually tuning against test results invalidates that separation.
+
+## Metrics and limits
+
+Return and drawdown are percent values; average gain/loss and equity are monetary units. Drawdown is the largest peak-to-trough reduction including starting cash. Win rate counts positive-P&L trades over all closed trades. Profit factor divides total positive P&L by absolute total negative P&L. Undefined statistics return null. Sharpe uses closing-equity simple returns, sample standard deviation, square-root annualization and a zero risk-free rate. Geometric annualized return is suppressed when observations are too few or end equity is nonpositive. Annualization uses 252 daily, 1,764 hourly (seven bars/day), and 6,552 15-minute regular-session periods; this is approximate when selected candles do not match a full regular session. The data interval, fill assumptions and choice of strategy have large effects; none of these metrics is an expected future return.
+
+OHLC-only execution does not model order book depth, partial fills, spreads other than user-defined slippage, borrow availability, borrow fees, corporate actions beyond the input provider's treatment or short margin calls. The universe is not a historical index membership dataset. Simulations in this prototype should not be used to place trades.
+
+## Separate paper portfolio and journal
+
+The optional paper trading API is long-only with fractional shares. It advances through the last 60 days of the deterministic synthetic fixture as the visitor elects to advance its clock. Trades use that day's generated close with fixed 5 bps adverse execution and 5 bps on notional per fill, place no real orders, and never consume Alpaca data. Notional/fees are accounted using fixed-point currency (four decimals) and quantities to six decimals. Buy fees increase average cost basis; sell fees decrease proceeds; a partial sale recognizes a proportional share of basis. The displayed journal lists the latest 200 entries, with optional owner-only plain-text notes. Lost local portfolio tokens cannot be recovered by identity because the demo does not establish a user identity.
+
+Requests use `Authorization: Bearer <portfolio token>`. The database stores only a one-way hash of the capability. Do not put capabilities in query strings, analytics, screenshots, or logs. The service uses mutation throttles, not a distributed security perimeter. Set `LIQUIDITYLENS_PAPER_DB` to a suitable private writable SQLite path for self-hosted durable portfolios. By default it resides in the operating system's temporary directory; free ephemeral hosts may reset all portfolios on restart or redeploy.
