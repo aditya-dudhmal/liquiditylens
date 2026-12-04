@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: liquiditylens
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: LIQUIDITYLENS_PUBLIC_DEMO
+        value: "1"
