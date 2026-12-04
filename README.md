@@ -56,3 +56,9 @@ npm --prefix frontend run build
 No market efficacy or profitability is claimed. Known limits include fixed universe/survivorship bias, no point-in-time corporate membership or fundamental data, bar-level rather than exchange order-book inference, simplified execution and no portfolio-level cross-symbol strategy backtests. Future work: reproducible licensed historical datasets, corporate actions, schema migrations for durable storage, calibrated research with embargoed walk-forward splits, and more browser regression coverage.
 
 **Development disclosure:** This is an AI-assisted portfolio project. Review, run and extend the code before describing personal contributions. Released under the [MIT License](LICENSE); third-party dependencies retain their licenses.
+
+## Local preview
+
+![LiquidityLens dashboard with synthetic candles](docs/overview.png)
+
+[Verification log](docs/verification.md).
