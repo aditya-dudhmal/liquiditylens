@@ -13,6 +13,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import analytics, backtest, data, quant
@@ -21,6 +22,7 @@ from .paper_routes import router as paper_router
 logger = logging.getLogger("liquiditylens")
 app = FastAPI(title="LiquidityLens", version="0.1.0", description=__doc__)
 app.include_router(paper_router)
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 Mode = Literal["synthetic", "replay", "live"]
 Timeframe = Literal["1D", "1H", "15Min"]
 SOURCE = {
@@ -47,10 +49,14 @@ def security(symbol: str) -> tuple[str, str, str]:
     return symbol, name, sector
 
 
-def bars_for(symbol: str, timeframe: Timeframe, mode: Mode, limit: int) -> list:
+def bars_for(
+    symbol: str, timeframe: Timeframe, mode: Mode, limit: int, *, tolerate_missing: bool = False,
+) -> list:
     try:
         return data.get_bars(symbol, timeframe=timeframe, limit=limit, mode=mode)
-    except Exception:
+    except (data.DataUnavailable, ValueError):
+        if tolerate_missing:
+            return []
         logger.warning("Data provider unavailable: mode=%s symbol=%s", mode, symbol)
         raise HTTPException(503, f"{mode.capitalize()} data is unavailable.") from None
 
@@ -61,10 +67,12 @@ def synthetic_ticker(symbol: str, timeframe: Timeframe) -> tuple[list, dict]:
     return bars, quant.analyze(bars)
 
 
-def ticker_data(symbol: str, timeframe: Timeframe, mode: Mode) -> tuple[list, dict]:
+def ticker_data(
+    symbol: str, timeframe: Timeframe, mode: Mode, *, tolerate_missing: bool = False,
+) -> tuple[list, dict]:
     if mode == "synthetic":
         return synthetic_ticker(symbol, timeframe)
-    bars = bars_for(symbol, timeframe, mode, 250)
+    bars = bars_for(symbol, timeframe, mode, 250, tolerate_missing=tolerate_missing)
     return bars, quant.analyze(bars) if bars else {"patterns": [], "indicators": {}, "trend": "unknown"}
 
 
@@ -76,7 +84,7 @@ def metadata(mode: Mode, timeframe: Timeframe, updated_at: str | None = None) ->
 def scan(timeframe: Timeframe, mode: Mode) -> dict:
     rows = []
     for ticker, (company, sector) in data.UNIVERSE.items():
-        bars, result = ticker_data(ticker, timeframe, mode)
+        bars, result = ticker_data(ticker, timeframe, mode, tolerate_missing=True)
         patterns = result.get("patterns", [])
         open_patterns = [p for p in patterns if p["status"] not in {"invalidated", "expired", "filled", "mitigated"}]
         recent = max(open_patterns or patterns, key=lambda p: (p["time"], p.get("score") or 0), default={})
@@ -95,6 +103,8 @@ def scan(timeframe: Timeframe, mode: Mode) -> dict:
             "volume": bars[-1]["volume"] if bars else None,
         })
     latest = max((row["updated_at"] for row in rows if row["updated_at"]), default=None)
+    if not latest:
+        raise HTTPException(503, f"{mode.capitalize()} data is unavailable for this universe.")
     return {"rows": rows, **metadata(mode, timeframe, latest)}
 
 
@@ -112,7 +122,12 @@ async def safeguards(request: Request, call_next):
 def health():
     modes = ["synthetic"]
     if not public_demo():
-        modes.extend(["replay", "live"])
+        if os.getenv("LIQUIDITYLENS_REPLAY_DIR"):
+            modes.append("replay")
+        if os.getenv("LIQUIDITYLENS_ENABLE_LIVE") == "1" and (
+            os.getenv("APCA_API_KEY_ID") and os.getenv("APCA_API_SECRET_KEY")
+        ):
+            modes.append("live")
     return {"status": "ok", "version": app.version, "supported_modes": modes,
             "universe_size": len(data.UNIVERSE), "market_session": data.market_session()}
 
@@ -152,7 +167,9 @@ def ticker(
 
 def get_report(timeframe: Timeframe, mode: Mode) -> dict:
     validate_mode(mode)
-    series = {sym: bars_for(sym, timeframe, mode, 250) for sym in data.UNIVERSE}
+    series = {sym: bars_for(sym, timeframe, mode, 250, tolerate_missing=True) for sym in data.UNIVERSE}
+    if not any(series.values()):
+        raise HTTPException(503, f"{mode.capitalize()} data is unavailable for this universe.")
     report = analytics.report(series, timeframe=timeframe)
     return {**report, **metadata(mode, timeframe, report["quality"]["latest_timestamp"])}
 
@@ -215,6 +232,13 @@ def run_backtest(request: BacktestRequest):
 DIST = Path(os.getenv("LIQUIDITYLENS_DIST", str(Path(__file__).resolve().parents[2] / "frontend" / "dist")))
 if (DIST / "assets").is_dir():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    if (DIST / "favicon.svg").is_file():
+        return FileResponse(DIST / "favicon.svg")
+    return Response(status_code=204)
 
 
 @app.get("/", include_in_schema=False)

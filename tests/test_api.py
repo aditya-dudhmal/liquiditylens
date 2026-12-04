@@ -103,3 +103,20 @@ def test_security_headers(client):
     response = client.get("/api/health")
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_partial_private_replay_reports_missing_tickers(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("LIQUIDITYLENS_PUBLIC_DEMO", "0")
+    monkeypatch.setenv("LIQUIDITYLENS_REPLAY_DIR", str(tmp_path))
+    (tmp_path / "NVDA_1D.csv").write_text(
+        "time,open,high,low,close,volume\n"
+        "2026-01-15T00:00:00Z,10,12,9,11,100\n"
+        "2026-01-16T00:00:00Z,11,12,9,10,150\n",
+        encoding="utf-8",
+    )
+    assert client.get("/api/health").json()["supported_modes"] == ["synthetic", "replay"]
+    result = client.get("/api/scanner?mode=replay").json()
+    assert len([row for row in result["rows"] if row["price"] is not None]) == 1
+    quality = client.get("/api/analytics?mode=replay").json()["quality"]
+    assert len(quality["empty_symbols"]) == 29
+    assert client.get("/api/ticker/AAPL?mode=replay").status_code == 503
